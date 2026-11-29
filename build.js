@@ -49,6 +49,7 @@ const out = app
   .replace('/*SPELL*/', () => '/* nspell 2.1.5 — MIT — (c) Titus Wormer. en_US dictionary from SCOWL / dictionary-en — MIT AND BSD */\n' + nspellJs + '\n' + spellData)
   .replace('/*FONTS*/', () => fonts + '\n' + carlitoCss)
   .replace('/*JSPDF*/', () => '/* jsPDF 2.5.2 — MIT license — (c) James Hall, yWorks GmbH */\n' + jspdf + '\n/* Carlito — SIL OFL 1.1 — (c) The Carlito Project Authors */\n' + carlitoPdf)
+  .replace("'/*VERSION*/'", () => JSON.stringify(require('./package.json').version))
   .replace('/*ENGINE*/', () => engine);
 
 fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
