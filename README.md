@@ -69,6 +69,15 @@ OpenTrak is a single HTML file. Open `dist/opentrak.html` in any modern browser 
 - CSV export for Excel, protected against spreadsheet formula injection
 - Project files are saved as `.json`, and work also autosaves in the browser
 
+**Working in an office** (File window)
+- **Save back to the same file:** in Chrome and Edge, Ctrl+S saves over the file you opened, like SureTrak, instead of downloading a new copy each time. Ctrl+Shift+S is Save as. Other browsers download the file as before
+- **Someone else saved it?** If the file was changed by someone else since you opened it (for example on a shared drive), OpenTrak says who and when, and offers to save yours as a copy instead of replacing theirs
+- **Unsaved changes** show under the project name and in the browser tab (•), and the browser warns before you close the page with changes that aren't in the file yet
+- **Recent projects:** every project autosaves on its own in the browser, so opening or starting another one never loses the one you were working on. New project and Load sample no longer ask "are you sure?"
+- **Saved by / printed by:** you enter your name once; project files record who saved them and when, the header shows "Saved 29-Nov-26 5:41 PM by …", and PDFs print "Printed 29-Nov-26 by …" in the title block, so everyone can tell which copy is newest
+- **Office template:** save one project's calendars and holidays, bar formats, print settings (company, footer note, fonts) and dictionary as a template file on the shared drive. Everyone opens it once (File → Use a template file, or just open it like a project); their new projects start from it, and **Apply to this project** brings an existing schedule in line
+- **Version number** shown in the File window and saved in each file. A file saved by a newer OpenTrak opens with a warning, and Save asks for a new name so the original isn't overwritten
+
 ## Keyboard shortcuts
 
 | Key | Action |
@@ -81,7 +90,8 @@ OpenTrak is a single HTML file. Open `dist/opentrak.html` in any modern browser 
 | / | Jump to the activity filter (Esc clears it) |
 | ? | Show all keyboard shortcuts |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
-| Ctrl+S | Save the project file |
+| Ctrl+S | Save the project file (back to the same file in Chrome and Edge) |
+| Ctrl+Shift+S | Save as a new file or a copy |
 | Ctrl+P | Print preview / PDF |
 | Esc | Close the panel or dialog |
 
@@ -109,6 +119,7 @@ npm run build    # writes dist/opentrak.html
 - **No network access.** The built app ships a Content-Security-Policy with `connect-src 'none'`, and it loads no external scripts, fonts or images.
 - **Opened files are untrusted.** Every project file is rebuilt field by field through a sanitizer: types are checked, lengths and counts are capped, and dates are validated. Unknown fields are dropped.
 - **No unescaped HTML.** All user text is escaped before it reaches the page; nothing is evaluated.
+- **Local storage only.** Projects autosave in the browser's own storage on each person's computer, and file access uses the browser's standard file picker; nothing is uploaded anywhere. See [FOR-IT.md](FOR-IT.md) for a one-page summary for IT.
 - **CSV export** neutralizes cells that start with `= + - @` so Excel won't run them as formulas.
 - **Pinned dependencies, bundled at build time:** jsPDF 2.5.2 (MIT), IBM Plex Sans (SIL OFL 1.1), Carlito (SIL OFL 1.1; Calibri-compatible, embedded in a PDF only when chosen), nspell 2.1.5 (MIT) and the en_US Hunspell dictionary from SCOWL (MIT and BSD).
 

@@ -333,6 +333,15 @@ textarea.inp{height:auto;min-height:70px;padding:8px 9px;resize:vertical}
 .empty{padding:48px 24px;text-align:center;color:var(--muted)}
 .filebtn{justify-content:flex-start;height:42px;gap:10px}
 .filebtn svg{color:var(--accent-fg)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.fsec{font-size:12px;font-weight:600;color:var(--muted);margin:16px 0 6px;letter-spacing:.02em}
+.rec{display:grid;gap:4px}
+.rec-row{display:flex;align-items:center;gap:6px}
+.rec-row>.btn:first-child{flex:1;min-width:0;height:auto;padding:6px 10px;flex-direction:column;align-items:flex-start;gap:1px;text-align:left}
+.rec-row>.btn:first-child b,.rec-row>.btn:first-child small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rec-row>.btn:first-child small{font-size:11.5px;color:var(--muted);font-weight:400}
+.rec-row>.btn:first-child small.rec-dirty{color:var(--text);font-weight:600}
+.rec-row>.btn:disabled{opacity:1;cursor:default}
 input[type=range]{accent-color:var(--accent)}
 input[type=color]{background:var(--field)!important}
 @media (min-width: 821px){.main.dopen,.main.aiopen{padding-right:384px}}
@@ -1303,9 +1312,15 @@ const uid = () => (crypto.getRandomValues(new Uint32Array(2))).reduce((s, n) => 
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const WDL = ['S','M','T','W','T','F','S'];
 const fmt = (iso) => { if (!iso) return ''; const [y, m, d] = iso.split('-'); return d + '-' + MON[+m - 1] + '-' + y.slice(2); };
+// a saved-at timestamp in local time: 29-Nov-26 5:41 PM
+const when = (iso) => { const d = new Date(iso); if (isNaN(d)) return ''; const l = new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); return fmt(l) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
 const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const CT = { '': 'None', SNET: 'Start on or after', SNLT: 'Start on or before', FNET: 'Finish on or after', FNLT: 'Finish on or before', MSO: 'Must start on', MFO: 'Must finish on' };
-const STORE = 'opentrak.project.v1';
+const APP_VERSION = "0.2.0"; // filled in from package.json at build time
+const FILE_VERSION = 1; // bump when project files gain fields that older copies of OpenTrak would drop
+const STORE = 'opentrak.project.v1'; // pre-0.2 single autosave slot, migrated at boot
+const SLOT = 'opentrak.p.', RECENT = 'opentrak.recent', USER = 'opentrak.user', TPL = 'opentrak.template';
+const ISOTS = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/;
 const LIM = { acts: 20000, rels: 60000, str: 200, notes: 4000 };
 
 // ---------- sanitize (every project that enters the app passes through here)
@@ -1350,7 +1365,9 @@ function sanitize(o) {
     for (const [k, v] of Object.entries(o.baseline.acts)) if (ids.has(k) && v) bl.acts[k] = { s: dt(v.s), f: dt(v.f), d: int(v.d, 0, 99999, 0) };
   }
   return {
-    format: 'opentrak', version: 1, name: str(o.name, 120) || 'Untitled project',
+    format: 'opentrak', version: FILE_VERSION, name: str(o.name, 120) || 'Untitled project',
+    pid: typeof o.pid === 'string' && /^[a-z0-9]{4,40}$/i.test(o.pid) ? o.pid : uid(),
+    savedBy: str(o.savedBy, 80), savedAt: typeof o.savedAt === 'string' && ISOTS.test(o.savedAt) ? o.savedAt : '', appVersion: str(o.appVersion, 20),
     startDate: dt(o.startDate) || today(), dataDate: dt(o.dataDate) || dt(o.startDate) || today(), mustFinishBy: dt(o.mustFinishBy),
     critThreshold: int(o.critThreshold, -999, 999, 0), defaultCal: calIds.has(o.defaultCal) ? o.defaultCal : cals[0].id,
     calendars: cals, wbs, activities: acts, relationships: rels, baseline: bl, layout: sanitizeLayout(o.layout),
@@ -1513,9 +1530,38 @@ function sample() {
 }
 
 function blank() {
-  const s = today();
-  return sanitize({ format: 'opentrak', name: 'New project', startDate: s, dataDate: s, calendars: defaultCals(), defaultCal: 'std5',
+  const s = today(), t = officeTemplate();
+  return sanitize({ format: 'opentrak', name: 'New project', startDate: s, dataDate: s, calendars: t ? t.calendars : defaultCals(), defaultCal: t ? t.defaultCal : 'std5',
+    critThreshold: t ? t.critThreshold : 0, layout: t ? t.layout : undefined, spell: t ? { words: t.words } : undefined,
     wbs: [], activities: [], relationships: [] }); // no automatic group: activities are a plain list until you add WBS groups
+}
+
+// ---------- office template: shared calendars, bar formats, print settings and dictionary for new projects
+function sanitizeTemplate(o) {
+  if (!o || o.format !== 'opentrak-template') throw new Error('This file is not an OpenTrak office template.');
+  const p = sanitize({ ...o, format: 'opentrak', spell: o.spell || { words: o.words }, wbs: [], activities: [], relationships: [], baseline: null });
+  const pr = p.layout.print || {}; pr.title = ''; pr.rev = ''; pr.from = ''; pr.to = ''; // job-specific print fields never come from a template
+  return { format: 'opentrak-template', version: FILE_VERSION, name: str(o.name, 80) || 'Office template', savedBy: p.savedBy, savedAt: p.savedAt, appVersion: p.appVersion,
+    calendars: p.calendars, defaultCal: p.defaultCal, critThreshold: p.critThreshold, layout: p.layout, words: p.spell.words };
+}
+function officeTemplate() { try { const s = localStorage.getItem(TPL); return s ? sanitizeTemplate(JSON.parse(s)) : null; } catch (e) { return null; } }
+function makeTemplate() {
+  const lay = JSON.parse(JSON.stringify(P.layout));
+  return sanitizeTemplate({ format: 'opentrak-template', name: 'Office template', savedBy: userName(), savedAt: new Date().toISOString(), appVersion: APP_VERSION,
+    calendars: P.calendars, defaultCal: P.defaultCal, critThreshold: P.critThreshold, layout: lay, spell: { words: P.spell.words } });
+}
+function useTemplate(t, from) {
+  try { localStorage.setItem(TPL, JSON.stringify(t)); } catch (e) { toast('Could not keep the template: browser storage is unavailable'); return; }
+  toast('Office template set' + (from ? ' from ' + from : '') + '. New projects will use it', { label: 'Apply to this project', fn: () => applyTemplate(t) });
+}
+function applyTemplate(t) {
+  commit(() => {
+    const keep = P.layout.print || {};
+    P.layout = JSON.parse(JSON.stringify(t.layout)); P.layout.print = { ...P.layout.print, title: keep.title || '', rev: keep.rev || '', from: keep.from || '', to: keep.to || '' };
+    for (const c of t.calendars) { const i = P.calendars.findIndex((x) => x.id === c.id); if (i >= 0) P.calendars[i] = JSON.parse(JSON.stringify(c)); else P.calendars.push(JSON.parse(JSON.stringify(c))); }
+    P.critThreshold = t.critThreshold; P.spell.words = [...new Set([...P.spell.words, ...t.words])].sort();
+  });
+  toast('Template applied: calendars, bar formats, print settings and dictionary. Ctrl+Z to undo');
 }
 
 // ---------- state
@@ -1531,8 +1577,40 @@ function recalc() {
   catch (e) { S = { acts: {}, errors: [{ msg: e.message }], warnings: [], drivingRels: [] }; }
 }
 // autosave status shown under the project name: only claims "Autosaved" when the write actually worked
-const saveState = { at: null, ok: true };
-function persist() { try { localStorage.setItem(STORE, JSON.stringify(P)); saveState.ok = true; saveState.at = new Date(); } catch (e) { saveState.ok = false; } }
+const saveState = { at: null, ok: true, full: false };
+// the project file this project was opened from or saved to; dirty = changed since the file was last saved
+const fileState = { name: '', handle: null, lastMod: 0, dirty: false };
+const lsGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const userName = () => str(lsGet(USER) || '', 80).trim();
+// Recent projects: every project autosaves in its own slot, so opening another one never loses this one
+function recent() {
+  try { const r = JSON.parse(lsGet(RECENT) || '[]'); return Array.isArray(r) ? r.filter((x) => x && typeof x.pid === 'string' && /^[a-z0-9]{4,40}$/i.test(x.pid)).map((x) => ({ pid: x.pid, name: str(x.name, 120), at: str(x.at, 40), file: str(x.file, 260), dirty: !!x.dirty, lastMod: Number.isFinite(+x.lastMod) ? +x.lastMod : 0 })).slice(0, 40) : []; }
+  catch (e) { return []; }
+}
+const RECENT_MAX = 12;
+function persist() {
+  const data = JSON.stringify(P);
+  const write = () => {
+    localStorage.setItem(SLOT + P.pid, data);
+    let r = recent().filter((x) => x.pid !== P.pid);
+    r.unshift({ pid: P.pid, name: P.name, at: new Date().toISOString(), file: fileState.name, dirty: fileState.dirty, lastMod: fileState.lastMod });
+    // keep the newest RECENT_MAX, plus any older ones that still hold unsaved changes
+    const keep = r.filter((x, i) => i < RECENT_MAX || x.dirty);
+    r.filter((x) => !keep.includes(x)).forEach((x) => { try { localStorage.removeItem(SLOT + x.pid); } catch (e) { /* ignore */ } });
+    localStorage.setItem(RECENT, JSON.stringify(keep));
+  };
+  try { write(); saveState.ok = true; saveState.full = false; saveState.at = new Date(); return; }
+  catch (e) { /* most likely the storage quota: make room below */ }
+  try { // drop the oldest recent projects that have nothing unsaved, one at a time, until this one fits
+    for (;;) {
+      const old = recent().filter((x) => x.pid !== P.pid && !x.dirty).pop();
+      if (!old) throw new Error('full');
+      localStorage.removeItem(SLOT + old.pid); localStorage.setItem(RECENT, JSON.stringify(recent().filter((x) => x.pid !== old.pid)));
+      try { write(); saveState.ok = true; saveState.full = false; saveState.at = new Date(); return; } catch (e) { /* keep going */ }
+    }
+  } catch (e) { saveState.ok = false; saveState.full = lsGet(RECENT) != null; }
+}
+function changed() { fileState.dirty = true; }
 function commit(fn) {
   const before = JSON.stringify(P);
   const res = fn();
@@ -1540,11 +1618,19 @@ function commit(fn) {
   const after = JSON.stringify(P);
   if (after === before) return;
   undo.push(before); if (undo.length > 200) undo.shift(); redo = [];
+  changed(); recalc(); persist(); render();
+}
+function doUndo() { if (!undo.length) return; redo.push(JSON.stringify(P)); P = JSON.parse(undo.pop()); changed(); recalc(); persist(); render(); toast('Undone'); }
+function doRedo() { if (!redo.length) return; undo.push(JSON.stringify(P)); P = JSON.parse(redo.pop()); changed(); recalc(); persist(); render(); toast('Redone'); }
+// file: { name, handle, lastMod, dirty } for the file it came from; without it, what Recent knows about this project
+function load(p, keepHistory, file) {
+  P = p; if (!keepHistory) { undo = []; redo = []; } ui.sel = null; ui.collapsed.clear();
+  const r = recent().find((x) => x.pid === p.pid);
+  const f = file || (r ? { name: r.file, lastMod: r.lastMod, dirty: r.dirty } : { dirty: false });
+  fileState.name = f.name || ''; fileState.handle = f.handle || null; fileState.lastMod = f.lastMod || 0; fileState.dirty = !!f.dirty;
+  if (!file && fileState.name) handleGet(p.pid).then((h) => { if (h && P.pid === p.pid && !fileState.handle && h.name === fileState.name) fileState.handle = h; });
   recalc(); persist(); render();
 }
-function doUndo() { if (!undo.length) return; redo.push(JSON.stringify(P)); P = JSON.parse(undo.pop()); recalc(); persist(); render(); toast('Undone'); }
-function doRedo() { if (!redo.length) return; undo.push(JSON.stringify(P)); P = JSON.parse(redo.pop()); recalc(); persist(); render(); toast('Redone'); }
-function load(p, keepHistory) { P = p; if (!keepHistory) { undo = []; redo = []; } ui.sel = null; ui.collapsed.clear(); recalc(); persist(); render(); }
 
 const act = (id) => P.activities.find((a) => a.id === id);
 const actByCode = (c) => P.activities.find((a) => a.code.toLowerCase() === String(c).trim().toLowerCase());
@@ -2120,7 +2206,12 @@ function render() {
   rs.setProperty('--bar', SB.remaining.color); rs.setProperty('--crit', SB.critical.color); rs.setProperty('--done', SB.progress.color); rs.setProperty('--blc', SB.target.color);
   rs.setProperty('--crit-ink', theme === 'dark' ? 'color-mix(in srgb, ' + SB.critical.color + ' 62%, #fff)' : SB.critical.color);
   const sl = $('#subline'); sl.classList.toggle('subline-bad', !saveState.ok);
-  sl.textContent = !saveState.ok ? 'Not autosaved: this browser blocks storage. Use File → Save.' : saveState.at ? 'Autosaved ' + saveState.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  const hm = (d) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const by = P.savedAt ? 'Saved ' + when(P.savedAt) + (P.savedBy ? ' by ' + P.savedBy : '') : '';
+  sl.textContent = !saveState.ok ? (saveState.full ? 'Not autosaved: browser storage is full. Save the file (Ctrl+S), or remove old projects under File → Recent.' : 'Not autosaved: this browser blocks storage. Use File → Save.')
+    : fileState.dirty ? 'Unsaved changes' + (saveState.at ? ' · autosaved ' + hm(saveState.at) : '') + (fileState.name ? ' · Ctrl+S saves ' + fileState.name : ' · Ctrl+S to save a file')
+    : by || (saveState.at ? 'Autosaved ' + hm(saveState.at) : '');
+  sl.title = fileState.name ? 'Project file: ' + fileState.name : '';
   $('#bUndo').disabled = !undo.length; $('#bRedo').disabled = !redo.length;
   $('#main').className = 'main v-' + ui.view + (ui.sel && act(ui.sel) ? ' dopen' : '') + (ui.ai ? ' aiopen' : '');
   $$('#vseg button').forEach((b) => b.classList.toggle('on', b.dataset.v === ui.view));
@@ -2128,7 +2219,7 @@ function render() {
   $$('#zseg button').forEach((b) => b.classList.toggle('on', b.dataset.z === ui.zoom));
   $('#oLinks').checked = P.layout.links; $('#oFloat').checked = P.layout.bars.float.show; $('#oBL').checked = P.layout.bars.target.show;
   fillTo = rowsThatFit(); renderTable(); renderGantt(); renderDetail(); spellBadge();
-  document.title = P.name + ' — OpenTrak';
+  document.title = (fileState.dirty ? '• ' : '') + P.name + ' — OpenTrak';
 }
 function markSel() { $$('#grid tr.act').forEach((tr) => tr.classList.toggle('sel', tr.dataset.id === ui.sel)); }
 function select(id, scroll) {
@@ -2175,7 +2266,8 @@ const KEYS = [
   ['Ctrl+Z / Ctrl+Y', 'Undo / redo'],
   ['Ctrl+K', 'Go to anything: any command or activity'],
   ['/', 'Filter the activity list'],
-  ['Ctrl+S', 'Save the project file'],
+  ['Ctrl+S', 'Save the project file (back to the same file in Chrome and Edge)'],
+  ['Ctrl+Shift+S', 'Save as a new file or a copy'],
   ['Ctrl+P', 'Print preview / PDF'],
   ['Esc', 'Cancel an edit, close the panel or dialog'],
   ['?', 'Show this list'],
@@ -2292,11 +2384,14 @@ function commands() {
     C('Columns', showColumns, 'fields show hide table'),
     C('Spelling', showSpelling, 'spell check dictionary typos'),
     C('Print preview / PDF', showPrint, 'print export paper tabloid columns page', 'Ctrl+P'),
-    C('Save project file', () => saveFile(fileName('json'), JSON.stringify(P, null, 1)), 'download json', 'Ctrl+S'),
-    C('Open project file', () => $('#fileIn').click(), 'load import json'),
+    C('Save project file', () => saveProject(false), 'download json', 'Ctrl+S'),
+    C('Save as…', () => saveProject(true), 'copy new file rename json', 'Ctrl+Shift+S'),
+    C('Open project file', () => openProject(), 'load import json template'),
+    ...recent().filter((x) => x.pid !== P.pid).slice(0, 8).map((x) => C('Open recent: ' + x.name, () => openRecent(x.pid), 'recent switch project')),
+    C('Office template', showFile, 'template shared calendars holidays settings standard'),
     C('Export to Excel (CSV)', () => saveFile(fileName('csv'), toCsv()), 'csv spreadsheet download'),
-    C('New blank project', () => confirmBox('Start a new project?', 'The current project will be replaced. Save it first if you want to keep it.', 'New project', () => { load(blank()); toast('New project'); }), 'empty'),
-    C('Load sample project', () => confirmBox('Load the sample project?', 'The current project will be replaced. Save it first if you want to keep it.', 'Load sample', () => { load(sample()); toast('Sample loaded'); }), 'example demo elevator'),
+    C('New blank project', () => newProject(blank(), 'New project'), 'empty'),
+    C('Load sample project', () => newProject(sample(), 'Sample loaded'), 'example demo elevator'),
     C('Show table only', setv('view', 'table'), 'view'), C('Show table and Gantt', setv('view', 'both'), 'view split'), C('Show Gantt only', setv('view', 'gantt'), 'view chart'),
     C('Zoom to days', setv('zoom', 'day'), 'timescale'), C('Zoom to weeks', setv('zoom', 'week'), 'timescale'), C('Zoom to months', setv('zoom', 'month'), 'timescale'),
     C('Show all activities', () => { ui.q = ''; $('#q').value = ''; setv('filter', 'all')(); }, 'filter clear reset'),
@@ -2496,26 +2591,176 @@ function showDupGroup(wid) {
     toast('Duplicated as “' + nm + '” (' + pl.list.length + ' activities). Ctrl+Z to undo');
   };
 }
+const ICO_SAVE = '<svg class="i" viewBox="0 0 16 16"><path d="M3 2.5h8l2.5 2.5v8.5h-10.5z"/><path d="M5 2.5v3.5h5V2.5M5 13.5V9.5h6v4"/></svg>';
 function showFile() {
+  const muted = (t) => ' <span style="color:var(--muted)">— ' + esc(t) + '</span>';
+  const tpl = officeTemplate(), canPick = !dl && !!window.showSaveFilePicker;
+  const rec = recent();
+  const recHtml = rec.length ? '<div class="rec" role="list">' + rec.slice(0, RECENT_MAX).map((x) => {
+    const cur = x.pid === P.pid, d = x.at ? when(x.at) : '';
+    const sub = (cur ? 'Open now · ' : '') + (cur ? (fileState.dirty ? 'unsaved changes' : fileState.name || 'not saved to a file') : x.dirty ? 'unsaved changes' : x.file || 'not saved to a file') + (d ? ' · ' + d : '');
+    return '<div class="rec-row" role="listitem"><button class="btn" data-fa="recent" data-pid="' + esc(x.pid) + '"' + (cur ? ' disabled' : '') + '><b>' + esc(x.name || 'Untitled project') + '</b><small' + (x.dirty || (cur && fileState.dirty) ? ' class="rec-dirty"' : '') + '>' + esc(sub) + '</small></button>'
+      + (cur ? '' : '<button class="btn sm ghost" data-fa="forget" data-pid="' + esc(x.pid) + '" aria-label="Remove ' + esc(x.name) + ' from this browser" data-tip="Remove from this browser">✕</button>') + '</div>';
+  }).join('') + '</div>' : '<p class="hint" style="margin:0">Projects you work on show here.</p>';
   modal('File', '<div style="display:grid;gap:8px">'
-    + '<button class="btn filebtn" data-fa="save"><svg class="i" viewBox="0 0 16 16"><path d="M3 2.5h8l2.5 2.5v8.5h-10.5z"/><path d="M5 2.5v3.5h5V2.5M5 13.5V9.5h6v4"/></svg><span>Save project file <span style="color:var(--muted)">— .json, keeps everything</span></span></button>'
+    + '<button class="btn filebtn" data-fa="save">' + ICO_SAVE + '<span>Save' + muted(fileState.name && (fileState.handle || canPick) ? fileState.name : '.json project file, keeps everything') + '</span></button>'
+    + (canPick ? '<button class="btn filebtn" data-fa="saveas">' + ICO_SAVE + '<span>Save as…' + muted('a new file or a copy') + '</span></button>' : '')
     + '<button class="btn filebtn" data-fa="open"><svg class="i" viewBox="0 0 16 16"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5h2.8l1.6 1.6h4.6A1.5 1.5 0 0 1 14 6.6v5.9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12.5z"/></svg><span>Open project file</span></button>'
     + '<button class="btn filebtn" data-fa="pdf"><svg class="i" viewBox="0 0 16 16"><path d="M4.5 6V2.5h7V6"/><rect x="2.5" y="6" width="11" height="5.5" rx="1.3"/><path d="M4.5 9.5h7v4h-7z"/></svg><span>Print or save as PDF</span></button>'
-    + '<button class="btn filebtn" data-fa="csv"><svg class="i" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="1.8"/><path d="M2.5 6.5h11M2.5 10h11M6.5 6.5v7"/></svg><span>Export activity list <span style="color:var(--muted)">— .csv for Excel</span></span></button>'
-    + '<button class="btn filebtn" data-fa="new"><svg class="i" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg><span>New blank project</span></button>'
-    + '<button class="btn filebtn" data-fa="sample"><svg class="i" viewBox="0 0 16 16"><path d="M2.5 13.5h11M4 13.5V7l4-3 4 3v6.5M6.5 13.5v-3h3v3"/></svg><span>Load sample project <span style="color:var(--muted)">— elevator modernization</span></span></button>'
-    + '</div><p class="hint">Your work also autosaves in this browser. Save a project file to keep a permanent copy or send it to someone.</p>'
-    + '<p class="hint"><a href="#" data-fa="keys" style="color:var(--accent-fg)">Keyboard shortcuts</a> (press <kbd>?</kbd> anytime)</p>');
+    + '<button class="btn filebtn" data-fa="csv"><svg class="i" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="1.8"/><path d="M2.5 6.5h11M2.5 10h11M6.5 6.5v7"/></svg><span>Export activity list' + muted('.csv for Excel') + '</span></button>'
+    + '<button class="btn filebtn" data-fa="new"><svg class="i" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg><span>New blank project' + (tpl ? muted('uses the office template') : '') + '</span></button>'
+    + '<button class="btn filebtn" data-fa="sample"><svg class="i" viewBox="0 0 16 16"><path d="M2.5 13.5h11M4 13.5V7l4-3 4 3v6.5M6.5 13.5v-3h3v3"/></svg><span>Load sample project' + muted('elevator modernization') + '</span></button>'
+    + '</div>'
+    + '<h3 class="fsec">Recent in this browser</h3>' + recHtml
+    + '<p class="hint">Every project here autosaves on its own, so opening another one never loses this one. Save a project file to keep a permanent copy or send it to someone.</p>'
+    + '<h3 class="fsec">Office template</h3>'
+    + '<p class="hint" style="margin:0 0 8px">' + (tpl ? 'New projects use <b>' + esc(tpl.name) + '</b>' + (tpl.savedAt ? ', saved ' + esc(when(tpl.savedAt)) + (tpl.savedBy ? ' by ' + esc(tpl.savedBy) : '') : '') + ': calendars and holidays, bar formats, print settings and the project dictionary.'
+      : 'Keep one template file on the shared drive so everyone’s new schedules and PDFs share the same calendars, holidays, bar formats and print settings.') + '</p>'
+    + '<div class="btnrow" style="justify-content:flex-start;flex-wrap:wrap"><button class="btn sm" data-fa="tplopen">' + (tpl ? 'Use a different template…' : 'Use a template file…') + '</button><button class="btn sm" data-fa="tplsave">Save this project’s settings as a template</button>'
+      + (tpl ? '<button class="btn sm" data-fa="tplapply">Apply to this project</button><button class="btn sm ghost" data-fa="tploff">Stop using it</button>' : '') + '</div>'
+    + '<h3 class="fsec">Your name</h3>'
+    + '<label class="f"><span class="sr-only">Your name</span><input class="inp" id="fUser" maxlength="80" autocomplete="name" placeholder="e.g. Steven Lindgren" value="' + esc(userName()) + '"></label>'
+    + '<p class="hint" style="margin-top:4px">Shown as “saved by” on project files and as “printed by” on PDFs, so everyone can tell which copy is newest.</p>'
+    + '<p class="hint" style="margin-top:12px">OpenTrak ' + esc(APP_VERSION) + ' · <a href="#" data-fa="keys" style="color:var(--accent-fg)">Keyboard shortcuts</a> (press <kbd>?</kbd> anytime)</p>');
+  $('#fUser').addEventListener('change', (e) => { setUser(e.target.value); render(); toast(userName() ? 'Saved by: ' + userName() : 'Name cleared'); });
   modalHandler = (e) => {
-    const f = e.target.closest('[data-fa]'); if (!f) return; const k = f.dataset.fa;
+    const f = e.target.closest('[data-fa]'); if (!f || f.disabled) return; const k = f.dataset.fa;
     if (k === 'keys') { e.preventDefault(); showKeys(); return; }
-    if (k === 'save') { closeModal(); saveFile(fileName('json'), JSON.stringify(P, null, 1)); }
-    if (k === 'open') { closeModal(); $('#fileIn').click(); }
+    if (k === 'save') { closeModal(); saveProject(false); }
+    if (k === 'saveas') { closeModal(); saveProject(true); }
+    if (k === 'open') { closeModal(); openProject(); }
     if (k === 'pdf') { closeModal(); showPrint(); }
     if (k === 'csv') { closeModal(); saveFile(fileName('csv'), toCsv()); }
-    if (k === 'new') confirmBox('Start a new project?', 'The current project will be replaced. Save it first if you want to keep it.', 'New project', () => { load(blank()); toast('New project'); });
-    if (k === 'sample') confirmBox('Load the sample project?', 'The current project will be replaced. Save it first if you want to keep it.', 'Load sample', () => { load(sample()); toast('Sample loaded'); });
+    if (k === 'new') { closeModal(); newProject(blank(), 'New project'); }
+    if (k === 'sample') { closeModal(); newProject(sample(), 'Sample loaded'); }
+    if (k === 'recent') { closeModal(); openRecent(f.dataset.pid); }
+    if (k === 'forget') forgetRecent(f.dataset.pid);
+    if (k === 'tplopen') { closeModal(); openProject(); }
+    if (k === 'tplsave') { closeModal(); const t = makeTemplate(); saveFile('OpenTrak_office_template.json', JSON.stringify(t, null, 1)); useTemplate(t); }
+    if (k === 'tplapply') { closeModal(); applyTemplate(tpl); }
+    if (k === 'tploff') { try { localStorage.removeItem(TPL); } catch (err) { /* ignore */ } showFile(); toast('New projects use the standard settings again'); }
   };
+}
+function setUser(v) { try { localStorage.setItem(USER, str(v, 80).trim()); } catch (e) { /* storage unavailable */ } }
+// the previous project stays in Recent, so there is nothing to confirm
+function newProject(p, msg) { const prev = P.name; load(p); toast(msg + '. “' + prev + '” is under File → Recent'); }
+function openRecent(pid) {
+  let p; try { p = sanitize(JSON.parse(lsGet(SLOT + pid))); } catch (e) { toast('That project is no longer stored in this browser'); localStorage.setItem(RECENT, JSON.stringify(recent().filter((x) => x.pid !== pid))); return; }
+  load(p); toast('Opened ' + p.name);
+}
+function forgetRecent(pid) {
+  const r = recent(), x = r.find((y) => y.pid === pid); if (!x) return;
+  const data = lsGet(SLOT + pid);
+  try { localStorage.removeItem(SLOT + pid); localStorage.setItem(RECENT, JSON.stringify(r.filter((y) => y.pid !== pid))); } catch (e) { /* ignore */ }
+  handleDel(pid); showFile();
+  toast('Removed “' + x.name + '” from this browser', { label: 'Undo', fn: () => {
+    try { localStorage.setItem(SLOT + pid, data); const now = recent().filter((y) => y.pid !== pid); now.splice(Math.min(r.indexOf(x), now.length), 0, x); localStorage.setItem(RECENT, JSON.stringify(now)); toast('Restored ' + x.name); }
+    catch (e) { toast('Could not restore it: browser storage is full'); }
+  } });
+}
+
+// ---------- project files: save back to the same file where the browser allows it (Chrome, Edge), else download
+// file handles are kept in IndexedDB so Ctrl+S still saves to the same file after the page is reopened
+const IDB = { db: null };
+function idb() {
+  if (IDB.db) return IDB.db;
+  IDB.db = new Promise((res, rej) => { try { const q = indexedDB.open('opentrak', 1); q.onupgradeneeded = () => q.result.createObjectStore('handles'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); } catch (e) { rej(e); } });
+  return IDB.db;
+}
+const idbDo = (mode, fn) => idb().then((db) => new Promise((res, rej) => { const t = db.transaction('handles', mode); const q = fn(t.objectStore('handles')); t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error); }));
+const handleGet = (pid) => (window.indexedDB ? idbDo('readonly', (s) => s.get(pid)).catch(() => null) : Promise.resolve(null));
+const handlePut = (pid, h) => { if (window.indexedDB) idbDo('readwrite', (s) => s.put(h, pid)).catch(() => {}); };
+const handleDel = (pid) => { if (window.indexedDB) idbDo('readwrite', (s) => s.delete(pid)).catch(() => {}); };
+const JSON_TYPES = [{ description: 'OpenTrak project', accept: { 'application/json': ['.json'] } }];
+
+// ask once for a name for the "saved by" stamp; Skip is remembered too
+function askName(then) {
+  modal('Who’s saving?', '<p style="margin:0 0 10px;line-height:1.5">Your name is saved with the project file and printed on PDFs, so everyone can tell which copy is newest. You only need to enter it once.</p>'
+    + '<label class="f">Your name<input class="inp" id="anName" maxlength="80" autocomplete="name" placeholder="e.g. Steven Lindgren"></label>',
+  '<button class="btn" id="anSkip">Skip</button><button class="btn pri" id="anOk">Continue</button>');
+  $('#anName').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#anOk').click(); } });
+  modalHandler = (e) => { if (e.target.id === 'anOk' || e.target.id === 'anSkip') { setUser(e.target.id === 'anOk' ? $('#anName').value : ''); closeModal(); then(); } };
+}
+function stamp() { P.savedBy = userName(); P.savedAt = new Date().toISOString(); P.appVersion = APP_VERSION; }
+function markSaved(name, h, lastMod) {
+  fileState.name = name; fileState.dirty = false;
+  if (h !== undefined) { fileState.handle = h; fileState.lastMod = lastMod || 0; if (h) handlePut(P.pid, h); }
+  persist(); render();
+}
+async function saveProject(as, suffix) {
+  if (lsGet(USER) === null) { askName(() => saveProject(as, suffix)); return; }
+  if (dl) { // Claude-hosted page: save through the page bridge
+    const name = fileName('json'); stamp();
+    try { await dl.save({ filename: name, data: JSON.stringify(P, null, 1) }); markSaved(name); toast('Saved ' + name); }
+    catch (e) { toast(e && e.code === 'declined' ? 'Save cancelled' : 'Could not save here (' + ((e && e.code) || 'error') + ')'); }
+    return;
+  }
+  if (window.showSaveFilePicker) {
+    try {
+      let h = as ? null : fileState.handle;
+      if (h) {
+        let perm = 'prompt'; try { perm = await h.queryPermission({ mode: 'readwrite' }); if (perm !== 'granted') perm = await h.requestPermission({ mode: 'readwrite' }); } catch (e) { perm = 'denied'; }
+        if (perm !== 'granted') h = null;
+      }
+      if (h && fileState.lastMod) { // someone else saved over this file since it was opened here
+        let f = null; try { f = await h.getFile(); } catch (e) { h = null; }
+        if (f && f.lastModified > fileState.lastMod) { conflict(h, f); return; }
+      }
+      if (!h) h = await window.showSaveFilePicker({ suggestedName: suffix ? (fileState.name || fileName('json')).replace(/(\.json)?$/i, suffix + '.json') : fileState.name || fileName('json'), types: JSON_TYPES });
+      await writeTo(h);
+    } catch (e) {
+      if (e && e.name === 'AbortError') { toast('Save cancelled'); return; }
+      downloadProject(); // picker blocked here (e.g. inside a frame): fall back to a download
+    }
+    return;
+  }
+  downloadProject();
+}
+async function writeTo(h) {
+  stamp();
+  const w = await h.createWritable(); await w.write(JSON.stringify(P, null, 1)); await w.close();
+  let lm = Date.now(); try { lm = (await h.getFile()).lastModified; } catch (e) { /* keep now */ }
+  markSaved(h.name, h, lm); toast('Saved ' + h.name);
+}
+function downloadProject() { const name = fileName('json'); stamp(); saveFile(name, JSON.stringify(P, null, 1)); markSaved(name, null, 0); }
+async function conflict(h, f) {
+  let by = ''; try { const o = JSON.parse(await f.text()); by = str(o && o.savedBy, 80); } catch (e) { /* unreadable: say less */ }
+  modal('This file was changed by someone else', '<p style="margin:0;line-height:1.5"><b>' + esc(h.name) + '</b> was saved ' + (by ? 'by <b>' + esc(by) + '</b> ' : '') + 'at ' + esc(when(new Date(f.lastModified).toISOString())) + ', after you opened it. Saving now would replace their changes.</p>'
+    + '<p class="hint">Save yours as a copy to keep both, then compare them.</p>',
+  '<button class="btn" data-close>Cancel</button><button class="btn" id="cfReplace">Replace their file</button><button class="btn pri" id="cfCopy">Save as a copy</button>');
+  modalHandler = async (e) => {
+    if (e.target.id === 'cfCopy') { closeModal(); saveProject(true, ' - ' + (userName() || 'my copy').replace(/[^\w\- ]+/g, '')); }
+    if (e.target.id === 'cfReplace') { closeModal(); try { await writeTo(h); } catch (err) { toast('Could not save: ' + (err.message || 'error')); } }
+  };
+}
+async function openProject() {
+  if (!dl && window.showOpenFilePicker) {
+    try { const [h] = await window.showOpenFilePicker({ types: JSON_TYPES }); openFrom(await h.getFile(), h); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  $('#fileIn').click();
+}
+async function openFrom(f, h) {
+  if (f.size > 50 * 1024 * 1024) { toast('File is too large'); return; }
+  let o, p;
+  try { o = JSON.parse(await f.text()); } catch (err) { modal('Could not open file', '<p style="margin:0">' + esc(f.name) + ' is not a valid OpenTrak project.</p>'); return; }
+  if (o && o.format === 'opentrak-template') {
+    try { useTemplate(sanitizeTemplate(o), f.name); } catch (err) { modal('Could not open file', '<p style="margin:0">' + esc(err.message) + '</p>'); }
+    return;
+  }
+  try { p = sanitize(o); } catch (err) { modal('Could not open file', '<p style="margin:0">' + esc(err.message || 'The file is not a valid OpenTrak project.') + '</p>'); return; }
+  const newer = +o.version > FILE_VERSION;
+  const go = () => {
+    // a file from a newer OpenTrak may hold settings this copy can't keep, so Ctrl+S won't save over it
+    load(p, false, { name: newer ? '' : f.name, handle: newer ? null : h || null, lastMod: newer ? 0 : f.lastModified, dirty: false });
+    if (newer) modal('Made with a newer OpenTrak', '<p style="margin:0;line-height:1.5"><b>' + esc(f.name) + '</b> was saved with OpenTrak ' + esc(p.appVersion || 'a newer version') + '. This copy is ' + esc(APP_VERSION) + ', so anything it doesn’t know about was left out.</p>'
+      + '<p class="hint">To keep the original intact, Save will ask for a new file name. Ask for the latest OpenTrak before working on this schedule.</p>');
+    else toast('Opened ' + p.name + (p.savedBy ? ' · last saved by ' + p.savedBy : ''));
+  };
+  const ex = recent().find((x) => x.pid === p.pid);
+  const local = p.pid === P.pid ? fileState.dirty : ex && ex.dirty;
+  if (local) confirmBox('Replace your unsaved changes?', 'This browser has unsaved changes to “' + (ex ? ex.name : P.name) + '”' + (ex && ex.at ? ' from ' + when(ex.at) : '') + '. Opening ' + f.name + ' replaces them with the file.', 'Open the file', go);
+  else go();
 }
 const fileName = (ext) => (P.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'project') + '_' + P.dataDate + '.' + ext;
 function toCsv() {
@@ -2546,12 +2791,7 @@ async function saveFile(name, text) {
     toast('Downloaded ' + name);
   } catch (e) { toast('Saving files is not available in this view'); }
 }
-$('#fileIn').addEventListener('change', async (e) => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  if (f.size > 50 * 1024 * 1024) { toast('File is too large'); return; }
-  try { const p = sanitize(JSON.parse(await f.text())); load(p); toast('Opened ' + p.name); }
-  catch (err) { modal('Could not open file', '<p style="margin:0">' + esc(err.message || 'The file is not a valid OpenTrak project.') + '</p>'); }
-});
+$('#fileIn').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openFrom(f, null); });
 
 // ---------- Format: bars & columns
 function showBars() {
@@ -2908,7 +3148,11 @@ function buildPdf(o, mk) {
         noteFz = fz;
         doc.text(lines, nx0 + nw / 2, fy + fh / 2 - ((lines.length - 1) * lh) / 2 + fz * 0.35, { align: 'center', lineHeightFactor: 1.22 });
       }
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.text(fit(o.company || 'OpenTrak', tbw - 14), tbx + 7, fy + 12);
+      // which copy is this? the print date and who printed it, so PDFs on the shared drive can be told apart
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(6.8);
+      const pby = 'Printed ' + when(new Date().toISOString()).split(' ')[0] + (userName() ? ' by ' + userName() : ''); const pw = doc.getTextWidth(pby);
+      doc.text(pby, tbx + tbw - 7, fy + 12, { align: 'right' });
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); doc.text(fit(o.company || 'OpenTrak', tbw - 14 - pw - 8), tbx + 7, fy + 12);
       doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.text(fit(P.name, tbw - 14), tbx + 7, fy + 23);
       const v = P.baseline && P.baseline.finish ? -CPM.makeCal(calById(P.defaultCal)).between(CPM.toDn(P.baseline.finish) + 1, S.finishP) : null;
       doc.text('Finish ' + fmt(S.finish) + (v != null ? '   Baseline ' + fmt(P.baseline.finish) + ' (' + (v < 0 ? v + 'd late' : v > 0 ? '+' + v + 'd early' : 'on time') + ')' : ''), tbx + 7, fy + 34);
@@ -2948,7 +3192,7 @@ function showPrint() {
       + '<label class="f">Footer note<textarea class="inp" data-p="note" data-live rows="3" maxlength="300" placeholder="e.g. Based on straight-time hours, Mon–Fri. Overtime option not included." style="min-height:64px">' + esc(o.note) + '</textarea></label>' + fontRow('n', 'Footer note')
       + '<p class="hint" style="margin:2px 0 0">Prints in the middle of the footer on every page' + (o.footer ? '.' : ' — turn on <b>Legend &amp; title block</b> to show it.') + '</p></div>';
   };
-  const save = () => { P.layout.print = { paper: o.paper, orient: o.orient, scope: o.scope, density: o.density, links: o.links, footer: o.footer, company: o.company, title: o.title, rev: o.rev, note: o.note, hfont: o.hfont, hweight: o.hweight, hsize: o.hsize, nfont: o.nfont, nweight: o.nweight, nsize: o.nsize, from: o.from, to: o.to, cols: o.cols, bl: o.bl, float: o.float, prog: o.prog, groups: o.groups, nonwork: o.nonwork, ddline: o.ddline, label: o.label }; persist(); };
+  const save = () => { const was = JSON.stringify(P.layout.print); P.layout.print = { paper: o.paper, orient: o.orient, scope: o.scope, density: o.density, links: o.links, footer: o.footer, company: o.company, title: o.title, rev: o.rev, note: o.note, hfont: o.hfont, hweight: o.hweight, hsize: o.hsize, nfont: o.nfont, nweight: o.nweight, nsize: o.nsize, from: o.from, to: o.to, cols: o.cols, bl: o.bl, float: o.float, prog: o.prog, groups: o.groups, nonwork: o.nonwork, ddline: o.ddline, label: o.label }; if (JSON.stringify(P.layout.print) !== was) changed(); persist(); };
   const bad = () => (o.from && o.to && o.to <= o.from ? '“To” must be after “From”' : '');
   const paint = () => {
     const box = $('#pvPages'); if (!box) return;
@@ -3502,7 +3746,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inField) { e.preventDefault(); doRedo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if ($('.modal').classList.contains('cmdk') && $('#ov').classList.contains('open')) closeModal(); else { if ($('#ov').classList.contains('open')) closeModal(); showCmd(); } return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); showPrint(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveFile(fileName('json'), JSON.stringify(P, null, 1)); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(e.shiftKey); return; }
   if (inField || $('#ov').classList.contains('open')) return;
   if (e.key === '/' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#q').focus(); $('#q').select(); return; }
   if (e.key === '?') { e.preventDefault(); showKeys(); return; }
@@ -3516,7 +3760,14 @@ $('.rail').addEventListener('click', (e) => { const b = e.target.closest('.rb');
 
 // ---------- boot
 let boot = null;
-try { const s = localStorage.getItem(STORE); if (s) boot = sanitize(JSON.parse(s)); } catch (e) { boot = null; }
+// the most recent project; a pre-0.2 single autosave is moved into Recent the first time
+try {
+  const legacy = lsGet(STORE), r = recent();
+  if (r.length) { const s = lsGet(SLOT + r[0].pid); if (s) boot = sanitize(JSON.parse(s)); }
+  else if (legacy) { boot = sanitize(JSON.parse(legacy)); P = boot; persist(); if (saveState.ok) localStorage.removeItem(STORE); }
+} catch (e) { boot = null; }
+// unsaved changes are autosaved here, but the project file (and the PDF on the shared drive) would be out of date
+window.addEventListener('beforeunload', (e) => { if (fileState.dirty) { e.preventDefault(); e.returnValue = ''; } });
 if (mobile()) ui.view = 'table';
 if (window.ResizeObserver) new ResizeObserver(() => { if (rowsThatFit() !== fillTo) render(); }).observe($('#main'));
 let wasM = mobile(); window.addEventListener('resize', () => { if (mobile() !== wasM) { wasM = mobile(); if (wasM && ui.view === 'both') ui.view = 'table'; render(); } });

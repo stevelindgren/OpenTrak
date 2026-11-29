@@ -57,6 +57,7 @@ Time to complete the task · number of interactions · ease of learning · error
 
 - `src/engine.js` is the pure CPM engine (no DOM). Add engine tests to `test/engine.test.js` for any scheduling change; `npm test` must pass.
 - `src/app.html` is the whole interface. All state changes go through `commit()` so they autosave and undo. Escape all user text with `esc()`; sanitize anything loaded from a file in `sanitize()`.
+- Project files carry `version` (`FILE_VERSION`) and `appVersion` (from package.json at build time). Bump `FILE_VERSION` when files gain fields an older copy would drop, and bump package.json's version for each release people install.
 - `npm run build` regenerates `dist/opentrak.html` and `docs/index.html` (GitHub Pages). Commit the rebuilt files with the source change.
 - No network access from the app (CSP `connect-src 'none'`); bundle any dependency at build time.
 - Update the README's feature list and keyboard shortcut table when behaviour changes.

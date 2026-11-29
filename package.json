@@ -1,6 +1,6 @@
 {
   "name": "opentrak",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Open-source CPM construction scheduler — a modern, secure replacement for SureTrak-style scheduling.",
   "license": "MIT",
   "private": true,
